@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import * as XLSX from 'xlsx';
 import { QRCodeSVG } from 'qrcode.react';
-import { Html5QrcodeScanner } from 'html5-qrcode';
+import { Html5Qrcode } from 'html5-qrcode';
 import { supabase } from './supabaseClient';
 import {
   Upload,
@@ -17,7 +17,8 @@ import {
   ChevronLeft,
   ChevronRight,
   Lock,
-  Eye
+  Eye,
+  Camera
 } from 'lucide-react';
 
 // Set your 3-Day Workshop dates here (YYYY-MM-DD format)
@@ -33,7 +34,11 @@ export default function App() {
   const [currentBatch, setCurrentBatch] = useState(1);
   const [uploading, setUploading] = useState(false);
   const [loadingLogs, setLoadingLogs] = useState(false);
+
+  // Single-Scan Camera States
   const [scanResult, setScanResult] = useState(null);
+  const [isCameraRunning, setIsCameraRunning] = useState(false);
+  const [cameraError, setCameraError] = useState('');
 
   // Admin Access (ID Cards + Excel Upload) Password States
   const [isAdminUnlocked, setIsAdminUnlocked] = useState(false);
@@ -41,13 +46,24 @@ export default function App() {
   const [passwordInput, setPasswordInput] = useState('');
   const [passwordError, setPasswordError] = useState('');
 
-  const isScanningRef = useRef(true);
+  const html5QrRef = useRef(null);
+  const isProcessingRef = useRef(false);
   const fileInputRef = useRef(null);
 
   useEffect(() => {
     fetchAllStudents();
     fetchAllScanLogs();
   }, []);
+
+  // Stop camera automatically if user switches away from Scanner tab
+  useEffect(() => {
+    if (activeTab !== 'scanner') {
+      stopCamera();
+    }
+    return () => {
+      stopCamera();
+    };
+  }, [activeTab]);
 
   // Fetch up to 5,000 students cleanly bypassing Supabase's 1,000-row default limit
   async function fetchAllStudents() {
@@ -102,6 +118,70 @@ export default function App() {
     setLoadingLogs(false);
   }
 
+  // Stop & clean up camera
+  const stopCamera = async () => {
+    if (html5QrRef.current) {
+      try {
+        await html5QrRef.current.stop();
+        await html5QrRef.current.clear();
+      } catch {
+        // Ignore stop errors if already stopped
+      }
+      html5QrRef.current = null;
+    }
+    setIsCameraRunning(false);
+  };
+
+  // Start camera for ONE scan, then auto-stop and show alert
+  const startSingleScan = async () => {
+    setScanResult(null);
+    setCameraError('');
+    isProcessingRef.current = false;
+
+    await stopCamera();
+    setIsCameraRunning(true);
+
+    // Wait briefly for #qr-reader div to render
+    setTimeout(async () => {
+      try {
+        const qr = new Html5Qrcode('qr-reader');
+        html5QrRef.current = qr;
+
+        await qr.start(
+          { facingMode: 'environment' },
+          { fps: 10, qrbox: { width: 240, height: 240 } },
+          async (decodedText) => {
+            if (isProcessingRef.current) return;
+            isProcessingRef.current = true;
+
+            // Immediately stop camera once QR is captured
+            await stopCamera();
+
+            const { data, error } = await supabase.rpc('verify_and_log_meal', {
+              p_qr_token: decodedText.trim(),
+              p_valid_dates: VALID_WORKSHOP_DATES,
+            });
+
+            if (error) {
+              setScanResult({ status: 'error', message: 'Network Error: ' + error.message });
+            } else {
+              setScanResult(data);
+              if (data?.status === 'success') {
+                fetchAllScanLogs();
+              }
+            }
+          },
+          () => {}
+        );
+      } catch (err) {
+        setIsCameraRunning(false);
+        setCameraError(
+          'Camera permission denied or unavailable. Please allow camera access in browser settings and try again.'
+        );
+      }
+    }, 100);
+  };
+
   // Unlocks ID Cards & Excel Upload after verifying admin password
   const handlePasswordSubmit = (e) => {
     e.preventDefault();
@@ -145,7 +225,6 @@ export default function App() {
           return;
         }
 
-        // Batch upsert in chunks of 500 for 3,000+ students
         for (let i = 0; i < formatted.length; i += 500) {
           const chunk = formatted.slice(i, i + 500);
           const { error } = await supabase
@@ -188,43 +267,6 @@ export default function App() {
     XLSX.writeFile(workbook, `Workshop_Meal_Report_${new Date().toISOString().slice(0, 10)}.xlsx`);
   };
 
-  // Initialize QR Scanner when Volunteer Tab opens
-  useEffect(() => {
-    if (activeTab !== 'scanner') return;
-
-    const scanner = new Html5QrcodeScanner('qr-reader', {
-      fps: 10,
-      qrbox: { width: 250, height: 250 },
-    });
-
-    scanner.render(async (decodedText) => {
-      if (!isScanningRef.current) return;
-      isScanningRef.current = false;
-
-      const { data, error } = await supabase.rpc('verify_and_log_meal', {
-        p_qr_token: decodedText.trim(),
-        p_valid_dates: VALID_WORKSHOP_DATES,
-      });
-
-      if (error) {
-        setScanResult({ status: 'error', message: 'Network Error: ' + error.message });
-      } else {
-        setScanResult(data);
-        if (data?.status === 'success') {
-          fetchAllScanLogs();
-        }
-      }
-
-      setTimeout(() => {
-        isScanningRef.current = true;
-      }, 2500);
-    });
-
-    return () => {
-      scanner.clear().catch(() => {});
-    };
-  }, [activeTab]);
-
   // Filtered students for quick search
   const filteredStudents = students.filter(
     (s) =>
@@ -233,7 +275,7 @@ export default function App() {
       s.department.toLowerCase().includes(searchQuery.toLowerCase())
   );
 
-  // Batch pagination logic (200 cards per page so 3,000+ cards never lag browser)
+  // Batch pagination logic
   const totalBatches = Math.max(1, Math.ceil(filteredStudents.length / CARDS_PER_BATCH));
   const safeBatch = Math.min(currentBatch, totalBatches);
   const startIndex = (safeBatch - 1) * CARDS_PER_BATCH;
@@ -246,7 +288,7 @@ export default function App() {
   }));
 
   return (
-    <div className="min-h-screen">
+    <div className="min-h-screen bg-slate-50">
       {/* Top Navbar */}
       <header className="bg-indigo-950 text-white p-4 shadow-md no-print">
         <div className="max-w-6xl mx-auto flex flex-wrap justify-between items-center gap-4">
@@ -485,29 +527,84 @@ export default function App() {
         </main>
       )}
 
-      {/* TAB 2: VOLUNTEER LIVE QR SCANNER */}
+      {/* TAB 2: SINGLE-SCAN VOLUNTEER QR SCANNER */}
       {activeTab === 'scanner' && (
         <main className="max-w-md mx-auto p-6">
           <div className="bg-white p-6 rounded-2xl shadow-lg border border-slate-200 text-center">
             <h2 className="text-xl font-bold mb-1">Food Counter QR Scanner</h2>
-            <p className="text-xs text-slate-500 mb-4">Scan student ID card back QR code</p>
+            <p className="text-xs text-slate-500 mb-5">
+              Tap Scan QR Code, scan one pass, and review the confirmation alert
+            </p>
 
-            <div id="qr-reader" className="overflow-hidden rounded-xl border border-slate-300"></div>
+            {/* Camera View (Active only while scanning) */}
+            {isCameraRunning && (
+              <div className="space-y-3">
+                <div
+                  id="qr-reader"
+                  className="overflow-hidden rounded-xl border-2 border-indigo-500 bg-slate-900 min-h-[250px]"
+                ></div>
+                <button
+                  type="button"
+                  onClick={stopCamera}
+                  className="w-full py-2 rounded-lg text-xs font-medium text-slate-600 bg-slate-100 hover:bg-slate-200"
+                >
+                  Cancel Scan
+                </button>
+              </div>
+            )}
 
-            {scanResult && (
-              <div
-                className={`mt-5 p-4 rounded-xl border-2 flex items-center gap-3 text-left ${
-                  scanResult.status === 'success'
-                    ? 'bg-emerald-50 border-emerald-500 text-emerald-900'
-                    : 'bg-rose-50 border-rose-500 text-rose-900'
-                }`}
-              >
-                {scanResult.status === 'success' ? (
-                  <CheckCircle2 className="shrink-0 text-emerald-600" size={28} />
-                ) : (
-                  <XCircle className="shrink-0 text-rose-600" size={28} />
-                )}
-                <p className="font-bold text-sm">{scanResult.message}</p>
+            {/* Start Scan Button (When camera is off and no result shown yet) */}
+            {!isCameraRunning && !scanResult && (
+              <div className="py-8 px-4 border-2 border-dashed border-slate-300 rounded-xl bg-slate-50">
+                <QrCode className="mx-auto text-indigo-600 mb-3" size={44} />
+                <p className="text-sm text-slate-600 mb-4">
+                  Camera is currently off. Press the button below to scan a student's meal pass.
+                </p>
+                <button
+                  type="button"
+                  onClick={startSingleScan}
+                  className="w-full bg-indigo-600 hover:bg-indigo-700 text-white py-3 px-5 rounded-xl font-semibold text-sm flex items-center justify-center gap-2 shadow-sm"
+                >
+                  <Camera size={18} /> Scan QR Code
+                </button>
+              </div>
+            )}
+
+            {/* Camera Error Message */}
+            {cameraError && (
+              <div className="mt-4 p-3 rounded-xl bg-rose-50 border border-rose-300 text-rose-800 text-xs font-medium">
+                {cameraError}
+              </div>
+            )}
+
+            {/* Automatic Success / Error Alert Card + Scan Next Button */}
+            {!isCameraRunning && scanResult && (
+              <div className="space-y-4">
+                <div
+                  className={`p-5 rounded-xl border-2 flex flex-col items-center gap-2 text-center ${
+                    scanResult.status === 'success'
+                      ? 'bg-emerald-50 border-emerald-500 text-emerald-950'
+                      : 'bg-rose-50 border-rose-500 text-rose-950'
+                  }`}
+                >
+                  {scanResult.status === 'success' ? (
+                    <CheckCircle2 className="text-emerald-600" size={42} />
+                  ) : (
+                    <XCircle className="text-rose-600" size={42} />
+                  )}
+                  <p className="text-base font-extrabold uppercase tracking-wide">
+                    {scanResult.status === 'success' ? 'Scan Successful' : 'Scan Rejected'}
+                  </p>
+                  <p className="font-semibold text-sm">{scanResult.message}</p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={startSingleScan}
+                  className="w-full bg-indigo-600 hover:bg-indigo-700 text-white py-3 px-5 rounded-xl font-semibold text-sm flex items-center justify-center gap-2 shadow-sm"
+                >
+                  <Camera size={18} /> Scan Next Student
+                </button>
               </div>
             )}
           </div>
@@ -549,7 +646,7 @@ export default function App() {
             ))}
           </div>
 
-          {/* Recent Scan Logs Table (Shows latest 200 on screen, exports all to Excel) */}
+          {/* Recent Scan Logs Table */}
           <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
             <div className="p-4 border-b border-slate-200 font-bold text-slate-800 flex justify-between items-center">
               <span>Recent Meal Scans (Total: {scanLogs.length})</span>
