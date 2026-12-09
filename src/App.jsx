@@ -1,0 +1,490 @@
+import React, { useState, useEffect, useRef } from 'react';
+import * as XLSX from 'xlsx';
+import { QRCodeSVG } from 'qrcode.react';
+import { Html5QrcodeScanner } from 'html5-qrcode';
+import { supabase } from './supabaseClient';
+import {
+  Upload,
+  QrCode,
+  Printer,
+  CheckCircle2,
+  XCircle,
+  Users,
+  BarChart3,
+  Download,
+  Search,
+  RefreshCw,
+  ChevronLeft,
+  ChevronRight
+} from 'lucide-react';
+
+// Apne 3-Day Workshop ki dates yahan set karein (YYYY-MM-DD format)
+// Testing ke liye aaj ki date (2026-12-08) pehle se set hai
+const VALID_WORKSHOP_DATES = ['2026-12-08', '2026-12-09', '2026-12-10'];
+const CARDS_PER_BATCH = 200; // Ek baar me 200 cards print/render honge taaki browser hang na ho
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState('admin'); // 'admin' | 'scanner' | 'dashboard'
+  const [students, setStudents] = useState([]);
+  const [scanLogs, setScanLogs] = useState([]);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [currentBatch, setCurrentBatch] = useState(1);
+  const [uploading, setUploading] = useState(false);
+  const [loadingLogs, setLoadingLogs] = useState(false);
+  const [scanResult, setScanResult] = useState(null);
+  const isScanningRef = useRef(true);
+
+  useEffect(() => {
+    fetchAllStudents();
+    fetchAllScanLogs();
+  }, []);
+
+  // Fetch up to 5,000 students cleanly bypassing Supabase's 1,000-row default limit
+  async function fetchAllStudents() {
+    let allRows = [];
+    let from = 0;
+    const step = 1000;
+
+    while (true) {
+      const { data, error } = await supabase
+        .from('students')
+        .select('*')
+        .order('roll_no', { ascending: true })
+        .range(from, from + step - 1);
+
+      if (error || !data || data.length === 0) break;
+      allRows = [...allRows, ...data];
+      if (data.length < step) break;
+      from += step;
+    }
+    setStudents(allRows);
+  }
+
+  // Fetch all scan logs cleanly (supports 10,000+ scans)
+  async function fetchAllScanLogs() {
+    setLoadingLogs(true);
+    let allLogs = [];
+    let from = 0;
+    const step = 1000;
+
+    while (true) {
+      const { data, error } = await supabase
+        .from('meal_scans')
+        .select(`
+          scan_id,
+          scan_date,
+          scan_time,
+          students (
+            roll_no,
+            name,
+            department
+          )
+        `)
+        .order('scan_time', { ascending: false })
+        .range(from, from + step - 1);
+
+      if (error || !data || data.length === 0) break;
+      allLogs = [...allLogs, ...data];
+      if (data.length < step) break;
+      from += step;
+    }
+    setScanLogs(allLogs);
+    setLoadingLogs(false);
+  }
+
+  // Handle Google Form Excel Upload (.xlsx / .csv)
+  const handleExcelUpload = (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+
+    setUploading(true);
+    const reader = new FileReader();
+    reader.onload = async (evt) => {
+      try {
+        const bstr = evt.target.result;
+        const wb = XLSX.read(bstr, { type: 'binary' });
+        const ws = wb.Sheets[wb.SheetNames[0]];
+        const rows = XLSX.utils.sheet_to_json(ws);
+
+        const formatted = rows
+          .map((row) => {
+            const roll = String(row.Roll_No || row['Roll No'] || row.roll_no || '').trim();
+            const name = String(row.Name || row['Full Name'] || row.name || '').trim();
+            const dept = String(row.Department || row.Course || row.department || 'General').trim();
+            const token = `VBU-WS-${roll}-${Math.random().toString(36).substring(2, 7).toUpperCase()}`;
+            return { roll_no: roll, name, department: dept, qr_token: token };
+          })
+          .filter((item) => item.roll_no && item.name);
+
+        if (formatted.length === 0) {
+          alert('Excel file mein Roll_No aur Name columns check karein!');
+          setUploading(false);
+          return;
+        }
+
+        // Batch upsert in chunks of 500 for 3,000+ students
+        for (let i = 0; i < formatted.length; i += 500) {
+          const chunk = formatted.slice(i, i + 500);
+          const { error } = await supabase
+            .from('students')
+            .upsert(chunk, { onConflict: 'roll_no', ignoreDuplicates: true });
+          if (error) throw error;
+        }
+
+        alert(`Successfully synced ${formatted.length} students!`);
+        setCurrentBatch(1);
+        fetchAllStudents();
+      } catch (err) {
+        alert('Upload Error: ' + err.message);
+      }
+      setUploading(false);
+    };
+    reader.readAsBinaryString(file);
+  };
+
+  // Export Live Meal Scan Report to Excel
+  const handleExportExcel = () => {
+    if (scanLogs.length === 0) {
+      alert('Abhi tak koi meal scan record nahi hai!');
+      return;
+    }
+
+    const reportRows = scanLogs.map((log, index) => ({
+      'S.No': index + 1,
+      'Roll No': log.students?.roll_no || 'N/A',
+      'Student Name': log.students?.name || 'N/A',
+      'Department': log.students?.department || 'N/A',
+      'Scan Date': log.scan_date,
+      'Scan Time': new Date(log.scan_time).toLocaleTimeString('en-IN'),
+    }));
+
+    const worksheet = XLSX.utils.json_to_sheet(reportRows);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, 'Meal_Scan_Logs');
+    XLSX.writeFile(workbook, `Workshop_Meal_Report_${new Date().toISOString().slice(0, 10)}.xlsx`);
+  };
+
+  // Initialize QR Scanner when Volunteer Tab opens
+  useEffect(() => {
+    if (activeTab !== 'scanner') return;
+
+    const scanner = new Html5QrcodeScanner('qr-reader', {
+      fps: 10,
+      qrbox: { width: 250, height: 250 },
+    });
+
+    scanner.render(async (decodedText) => {
+      if (!isScanningRef.current) return;
+      isScanningRef.current = false;
+
+      const { data, error } = await supabase.rpc('verify_and_log_meal', {
+        p_qr_token: decodedText.trim(),
+        p_valid_dates: VALID_WORKSHOP_DATES,
+      });
+
+      if (error) {
+        setScanResult({ status: 'error', message: 'Network Error: ' + error.message });
+      } else {
+        setScanResult(data);
+        if (data?.status === 'success') {
+          fetchAllScanLogs();
+        }
+      }
+
+      setTimeout(() => {
+        isScanningRef.current = true;
+      }, 2500);
+    });
+
+    return () => {
+      scanner.clear().catch(() => {});
+    };
+  }, [activeTab]);
+
+  // Filtered students for quick search
+  const filteredStudents = students.filter(
+    (s) =>
+      s.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      s.roll_no.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      s.department.toLowerCase().includes(searchQuery.toLowerCase())
+  );
+
+  // Batch pagination logic (200 cards per page so 3,000+ cards never lag browser)
+  const totalBatches = Math.max(1, Math.ceil(filteredStudents.length / CARDS_PER_BATCH));
+  const safeBatch = Math.min(currentBatch, totalBatches);
+  const startIndex = (safeBatch - 1) * CARDS_PER_BATCH;
+  const currentBatchStudents = filteredStudents.slice(startIndex, startIndex + CARDS_PER_BATCH);
+
+  // Daily meal counts summary
+  const dailyCounts = VALID_WORKSHOP_DATES.map((dateStr) => ({
+    date: dateStr,
+    count: scanLogs.filter((log) => log.scan_date === dateStr).length,
+  }));
+
+  return (
+    <div className="min-h-screen">
+      {/* Top Navbar */}
+      <header className="bg-indigo-950 text-white p-4 shadow-md no-print">
+        <div className="max-w-6xl mx-auto flex flex-wrap justify-between items-center gap-4">
+          <div>
+            <h1 className="text-xl font-bold tracking-tight">VBU Workshop ID & Meal Pass System</h1>
+            <p className="text-xs text-indigo-300">
+              Valid Dates: {VALID_WORKSHOP_DATES.join(' | ')} • Max 3 Meals/Day
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              onClick={() => setActiveTab('admin')}
+              className={`px-4 py-2 rounded-lg text-sm font-medium flex items-center gap-2 transition ${
+                activeTab === 'admin' ? 'bg-white text-indigo-950 shadow' : 'bg-indigo-900 text-indigo-100 hover:bg-indigo-800'
+              }`}
+            >
+              <Users size={17} /> ID Cards ({students.length})
+            </button>
+            <button
+              onClick={() => setActiveTab('scanner')}
+              className={`px-4 py-2 rounded-lg text-sm font-medium flex items-center gap-2 transition ${
+                activeTab === 'scanner' ? 'bg-emerald-400 text-slate-950 shadow' : 'bg-indigo-900 text-indigo-100 hover:bg-indigo-800'
+              }`}
+            >
+              <QrCode size={17} /> Food Scanner
+            </button>
+            <button
+              onClick={() => {
+                setActiveTab('dashboard');
+                fetchAllScanLogs();
+              }}
+              className={`px-4 py-2 rounded-lg text-sm font-medium flex items-center gap-2 transition ${
+                activeTab === 'dashboard' ? 'bg-amber-400 text-slate-950 shadow' : 'bg-indigo-900 text-indigo-100 hover:bg-indigo-800'
+              }`}
+            >
+              <BarChart3 size={17} /> Live Report ({scanLogs.length})
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* TAB 1: ADMIN EXCEL IMPORT & ID CARD GENERATOR */}
+      {activeTab === 'admin' && (
+        <main className="max-w-6xl mx-auto p-6">
+          <div className="bg-white p-5 rounded-xl shadow-sm border border-slate-200 mb-6 flex flex-wrap items-center justify-between gap-4 no-print">
+            <div>
+              <h2 className="font-bold text-lg text-slate-800">1. Upload Google Form Excel (.xlsx / .csv)</h2>
+              <p className="text-sm text-slate-500">
+                Columns required: <b>Roll_No</b>, <b>Name</b>, <b>Department</b> (Supports 3,000+ students)
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-3">
+              <label className="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2.5 rounded-lg cursor-pointer flex items-center gap-2 text-sm font-medium shadow-sm">
+                <Upload size={17} />
+                {uploading ? 'Syncing Data...' : 'Import Excel File'}
+                <input type="file" accept=".xlsx,.xls,.csv" onChange={handleExcelUpload} className="hidden" />
+              </label>
+              <button
+                onClick={() => window.print()}
+                className="bg-slate-800 hover:bg-slate-900 text-white px-4 py-2.5 rounded-lg flex items-center gap-2 text-sm font-medium shadow-sm"
+              >
+                <Printer size={17} /> Print Batch {safeBatch} ({currentBatchStudents.length} Cards)
+              </button>
+            </div>
+          </div>
+
+          {/* Search & Batch Pagination Controls */}
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-4 no-print">
+            <div className="relative w-full max-w-md">
+              <Search className="absolute left-3 top-2.5 text-slate-400" size={18} />
+              <input
+                type="text"
+                placeholder="Search student by Name, Roll No, or Dept..."
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setCurrentBatch(1);
+                }}
+                className="w-full pl-10 pr-4 py-2 bg-white border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+
+            {filteredStudents.length > 0 && (
+              <div className="flex items-center gap-2 bg-white px-3 py-1.5 rounded-lg border border-slate-300 text-sm">
+                <button
+                  disabled={safeBatch <= 1}
+                  onClick={() => setCurrentBatch((b) => Math.max(1, b - 1))}
+                  className="p-1 rounded hover:bg-slate-100 disabled:opacity-40"
+                >
+                  <ChevronLeft size={18} />
+                </button>
+                <span className="font-medium text-slate-700">
+                  Batch {safeBatch} of {totalBatches} (Showing {startIndex + 1}–{Math.min(startIndex + CARDS_PER_BATCH, filteredStudents.length)} of {filteredStudents.length})
+                </span>
+                <button
+                  disabled={safeBatch >= totalBatches}
+                  onClick={() => setCurrentBatch((b) => Math.min(totalBatches, b + 1))}
+                  className="p-1 rounded hover:bg-slate-100 disabled:opacity-40"
+                >
+                  <ChevronRight size={18} />
+                </button>
+              </div>
+            )}
+          </div>
+
+          {currentBatchStudents.length === 0 ? (
+            <div className="bg-white rounded-xl p-12 text-center border border-dashed border-slate-300 no-print">
+              <p className="text-slate-500 font-medium">
+                Koi student data nahi mila. Upar <b>"Import Excel File"</b> par click karke <code>sample_students.xlsx</code> upload karein.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6 print-grid">
+              {currentBatchStudents.map((stu) => (
+                <div
+                  key={stu.student_id}
+                  className="id-card-pair bg-white border-2 border-slate-300 rounded-xl p-4 shadow-sm flex gap-4 justify-between"
+                >
+                  {/* FRONT SIDE */}
+                  <div className="w-1/2 border-r border-dashed border-slate-300 pr-3 flex flex-col justify-between">
+                    <div>
+                      <span className="text-[10px] font-bold uppercase tracking-wider bg-indigo-100 text-indigo-800 px-2 py-0.5 rounded">
+                        Participant ID
+                      </span>
+                      <h3 className="font-bold text-sm mt-2 text-indigo-950">3-DAY TECH WORKSHOP</h3>
+                      <p className="text-[11px] text-slate-500">Vinoba Bhave University, Hazaribagh</p>
+                    </div>
+                    <div className="my-3 space-y-1">
+                      <p className="text-sm font-bold text-slate-900">{stu.name}</p>
+                      <p className="text-xs text-slate-600">
+                        Roll No: <span className="font-semibold">{stu.roll_no}</span>
+                      </p>
+                      <p className="text-xs text-slate-600">Dept: {stu.department}</p>
+                    </div>
+                    <p className="text-[10px] text-slate-400">Authorized Coordinator</p>
+                  </div>
+
+                  {/* BACK SIDE (FOOD QR PASS) */}
+                  <div className="w-1/2 pl-2 flex flex-col items-center justify-center text-center">
+                    <p className="text-xs font-bold text-emerald-700 mb-1">OFFICIAL FOOD PASS</p>
+                    <div className="p-2 bg-white border border-slate-200 rounded-lg">
+                      <QRCodeSVG value={stu.qr_token} size={96} />
+                    </div>
+                    <p className="text-[10px] font-mono text-slate-500 mt-1">{stu.qr_token}</p>
+                    <p className="text-[9px] text-slate-400 mt-0.5">Valid 3 Days • Max 3 Scans/Day</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </main>
+      )}
+
+      {/* TAB 2: VOLUNTEER LIVE QR SCANNER */}
+      {activeTab === 'scanner' && (
+        <main className="max-w-md mx-auto p-6">
+          <div className="bg-white p-6 rounded-2xl shadow-lg border border-slate-200 text-center">
+            <h2 className="text-xl font-bold mb-1">Food Counter QR Scanner</h2>
+            <p className="text-xs text-slate-500 mb-4">Scan student ID card back QR code</p>
+
+            <div id="qr-reader" className="overflow-hidden rounded-xl border border-slate-300"></div>
+
+            {scanResult && (
+              <div
+                className={`mt-5 p-4 rounded-xl border-2 flex items-center gap-3 text-left ${
+                  scanResult.status === 'success'
+                    ? 'bg-emerald-50 border-emerald-500 text-emerald-900'
+                    : 'bg-rose-50 border-rose-500 text-rose-900'
+                }`}
+              >
+                {scanResult.status === 'success' ? (
+                  <CheckCircle2 className="shrink-0 text-emerald-600" size={28} />
+                ) : (
+                  <XCircle className="shrink-0 text-rose-600" size={28} />
+                )}
+                <p className="font-bold text-sm">{scanResult.message}</p>
+              </div>
+            )}
+          </div>
+        </main>
+      )}
+
+      {/* TAB 3: LIVE MEAL DASHBOARD & EXCEL EXPORT */}
+      {activeTab === 'dashboard' && (
+        <main className="max-w-6xl mx-auto p-6">
+          <div className="flex flex-wrap justify-between items-center gap-4 mb-6">
+            <div>
+              <h2 className="text-xl font-bold text-slate-800">Live Meal Distribution Dashboard</h2>
+              <p className="text-sm text-slate-500">Real-time meal counts across all 3 workshop days</p>
+            </div>
+            <div className="flex gap-3">
+              <button
+                onClick={fetchAllScanLogs}
+                className="bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 px-4 py-2 rounded-lg flex items-center gap-2 text-sm font-medium"
+              >
+                <RefreshCw size={16} className={loadingLogs ? 'animate-spin' : ''} /> Refresh
+              </button>
+              <button
+                onClick={handleExportExcel}
+                className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg flex items-center gap-2 text-sm font-medium shadow-sm"
+              >
+                <Download size={16} /> Export Logs (.xlsx)
+              </button>
+            </div>
+          </div>
+
+          {/* 3-Day Summary Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
+            {dailyCounts.map((day, idx) => (
+              <div key={day.date} className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+                <p className="text-xs font-bold uppercase text-indigo-600">Day {idx + 1} ({day.date})</p>
+                <p className="text-3xl font-extrabold text-slate-900 mt-1">{day.count}</p>
+                <p className="text-xs text-slate-500 mt-1">Total Meals Served</p>
+              </div>
+            ))}
+          </div>
+
+          {/* Recent Scan Logs Table (Shows latest 200 on screen, exports all to Excel) */}
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+            <div className="p-4 border-b border-slate-200 font-bold text-slate-800 flex justify-between items-center">
+              <span>Recent Meal Scans (Total: {scanLogs.length})</span>
+              {scanLogs.length > 200 && (
+                <span className="text-xs font-normal text-slate-500">Showing latest 200 (Export Excel for full list)</span>
+              )}
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                  <tr>
+                    <th className="p-3">Roll No</th>
+                    <th className="p-3">Student Name</th>
+                    <th className="p-3">Department</th>
+                    <th className="p-3">Date</th>
+                    <th className="p-3">Time</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {scanLogs.length === 0 ? (
+                    <tr>
+                      <td colSpan="5" className="p-6 text-center text-slate-400">
+                        Abhi tak koi meal scan nahi hua hai.
+                      </td>
+                    </tr>
+                  ) : (
+                    scanLogs.slice(0, 200).map((log) => (
+                      <tr key={log.scan_id} className="hover:bg-slate-50">
+                        <td className="p-3 font-semibold">{log.students?.roll_no}</td>
+                        <td className="p-3">{log.students?.name}</td>
+                        <td className="p-3">{log.students?.department}</td>
+                        <td className="p-3">{log.scan_date}</td>
+                        <td className="p-3 text-slate-500">
+                          {new Date(log.scan_time).toLocaleTimeString('en-IN')}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </main>
+      )}
+    </div>
+  );
+}

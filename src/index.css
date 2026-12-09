@@ -1,0 +1,23 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: white !important;
+  }
+  .print-grid {
+    display: grid !important;
+    grid-template-columns: repeat(2, 1fr) !important;
+    gap: 12px !important;
+  }
+  .id-card-pair {
+    break-inside: avoid;
+    page-break-inside: avoid;
+    border: 1.5px solid #334155 !important;
+    box-shadow: none !important;
+  }
+}
