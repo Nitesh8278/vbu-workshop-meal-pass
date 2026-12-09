@@ -15,13 +15,15 @@ import {
   Search,
   RefreshCw,
   ChevronLeft,
-  ChevronRight
+  ChevronRight,
+  Lock,
+  Eye
 } from 'lucide-react';
 
-// Apne 3-Day Workshop ki dates yahan set karein (YYYY-MM-DD format)
-// Testing ke liye aaj ki date (2026-12-08) pehle se set hai
+// Set your 3-Day Workshop dates here (YYYY-MM-DD format)
 const VALID_WORKSHOP_DATES = ['2026-12-08', '2026-12-09', '2026-12-10'];
-const CARDS_PER_BATCH = 200; // Ek baar me 200 cards print/render honge taaki browser hang na ho
+const ADMIN_ACCESS_PASSWORD = 'VBU@2026'; // Change your admin password here
+const CARDS_PER_BATCH = 200; // Renders/prints 200 cards per batch to prevent browser lag
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('admin'); // 'admin' | 'scanner' | 'dashboard'
@@ -32,7 +34,15 @@ export default function App() {
   const [uploading, setUploading] = useState(false);
   const [loadingLogs, setLoadingLogs] = useState(false);
   const [scanResult, setScanResult] = useState(null);
+
+  // Admin Access (ID Cards + Excel Upload) Password States
+  const [isAdminUnlocked, setIsAdminUnlocked] = useState(false);
+  const [showPasswordModal, setShowPasswordModal] = useState(false);
+  const [passwordInput, setPasswordInput] = useState('');
+  const [passwordError, setPasswordError] = useState('');
+
   const isScanningRef = useRef(true);
+  const fileInputRef = useRef(null);
 
   useEffect(() => {
     fetchAllStudents();
@@ -92,6 +102,19 @@ export default function App() {
     setLoadingLogs(false);
   }
 
+  // Unlocks ID Cards & Excel Upload after verifying admin password
+  const handlePasswordSubmit = (e) => {
+    e.preventDefault();
+    if (passwordInput === ADMIN_ACCESS_PASSWORD) {
+      setIsAdminUnlocked(true);
+      setShowPasswordModal(false);
+      setPasswordInput('');
+      setPasswordError('');
+    } else {
+      setPasswordError('Incorrect password! Please enter the authorized admin password.');
+    }
+  };
+
   // Handle Google Form Excel Upload (.xlsx / .csv)
   const handleExcelUpload = (e) => {
     const file = e.target.files[0];
@@ -117,7 +140,7 @@ export default function App() {
           .filter((item) => item.roll_no && item.name);
 
         if (formatted.length === 0) {
-          alert('Excel file mein Roll_No aur Name columns check karein!');
+          alert('No valid student records found. Please verify the Roll_No and Name columns in your Excel file.');
           setUploading(false);
           return;
         }
@@ -138,6 +161,7 @@ export default function App() {
         alert('Upload Error: ' + err.message);
       }
       setUploading(false);
+      e.target.value = '';
     };
     reader.readAsBinaryString(file);
   };
@@ -145,7 +169,7 @@ export default function App() {
   // Export Live Meal Scan Report to Excel
   const handleExportExcel = () => {
     if (scanLogs.length === 0) {
-      alert('Abhi tak koi meal scan record nahi hai!');
+      alert('No meal scan records found to export.');
       return;
     }
 
@@ -264,114 +288,199 @@ export default function App() {
         </div>
       </header>
 
+      {/* ADMIN PASSWORD POPUP */}
+      {showPasswordModal && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50 no-print">
+          <div className="bg-white rounded-2xl p-6 max-w-sm w-full shadow-xl border border-slate-200">
+            <div className="flex items-center gap-2 text-indigo-900 font-bold text-lg mb-1">
+              <Lock size={20} /> Admin Verification Required
+            </div>
+            <p className="text-xs text-slate-500 mb-4">
+              Please enter the admin password to view ID cards and upload student Excel files.
+            </p>
+            <form onSubmit={handlePasswordSubmit} className="space-y-3">
+              <input
+                type="password"
+                autoFocus
+                placeholder="Enter Admin Password"
+                value={passwordInput}
+                onChange={(e) => setPasswordInput(e.target.value)}
+                className="w-full px-3.5 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                required
+              />
+              {passwordError && (
+                <p className="text-xs text-rose-600 font-medium">{passwordError}</p>
+              )}
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowPasswordModal(false);
+                    setPasswordInput('');
+                    setPasswordError('');
+                  }}
+                  className="px-4 py-2 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-100"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-lg text-sm font-medium bg-indigo-600 hover:bg-indigo-700 text-white"
+                >
+                  Unlock
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* TAB 1: ADMIN EXCEL IMPORT & ID CARD GENERATOR */}
       {activeTab === 'admin' && (
         <main className="max-w-6xl mx-auto p-6">
-          <div className="bg-white p-5 rounded-xl shadow-sm border border-slate-200 mb-6 flex flex-wrap items-center justify-between gap-4 no-print">
-            <div>
-              <h2 className="font-bold text-lg text-slate-800">1. Upload Google Form Excel (.xlsx / .csv)</h2>
-              <p className="text-sm text-slate-500">
-                Columns required: <b>Roll_No</b>, <b>Name</b>, <b>Department</b> (Supports 3,000+ students)
+          {!isAdminUnlocked ? (
+            <div className="bg-white rounded-2xl p-10 text-center border border-slate-200 shadow-sm max-w-md mx-auto mt-8 no-print">
+              <div className="w-12 h-12 bg-indigo-100 text-indigo-700 rounded-full flex items-center justify-center mx-auto mb-3">
+                <Lock size={24} />
+              </div>
+              <h2 className="text-lg font-bold text-slate-800">ID Cards & Excel Upload Locked</h2>
+              <p className="text-sm text-slate-500 mt-1 mb-5">
+                Student ID cards and Excel upload controls are protected. Click below and enter the admin password to view ID cards.
               </p>
-            </div>
-            <div className="flex flex-wrap gap-3">
-              <label className="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2.5 rounded-lg cursor-pointer flex items-center gap-2 text-sm font-medium shadow-sm">
-                <Upload size={17} />
-                {uploading ? 'Syncing Data...' : 'Import Excel File'}
-                <input type="file" accept=".xlsx,.xls,.csv" onChange={handleExcelUpload} className="hidden" />
-              </label>
               <button
-                onClick={() => window.print()}
-                className="bg-slate-800 hover:bg-slate-900 text-white px-4 py-2.5 rounded-lg flex items-center gap-2 text-sm font-medium shadow-sm"
+                type="button"
+                onClick={() => setShowPasswordModal(true)}
+                className="bg-indigo-600 hover:bg-indigo-700 text-white px-5 py-2.5 rounded-lg inline-flex items-center gap-2 text-sm font-medium shadow-sm"
               >
-                <Printer size={17} /> Print Batch {safeBatch} ({currentBatchStudents.length} Cards)
+                <Eye size={17} /> Show ID Cards
               </button>
             </div>
-          </div>
-
-          {/* Search & Batch Pagination Controls */}
-          <div className="mb-5 flex flex-wrap items-center justify-between gap-4 no-print">
-            <div className="relative w-full max-w-md">
-              <Search className="absolute left-3 top-2.5 text-slate-400" size={18} />
-              <input
-                type="text"
-                placeholder="Search student by Name, Roll No, or Dept..."
-                value={searchQuery}
-                onChange={(e) => {
-                  setSearchQuery(e.target.value);
-                  setCurrentBatch(1);
-                }}
-                className="w-full pl-10 pr-4 py-2 bg-white border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              />
-            </div>
-
-            {filteredStudents.length > 0 && (
-              <div className="flex items-center gap-2 bg-white px-3 py-1.5 rounded-lg border border-slate-300 text-sm">
-                <button
-                  disabled={safeBatch <= 1}
-                  onClick={() => setCurrentBatch((b) => Math.max(1, b - 1))}
-                  className="p-1 rounded hover:bg-slate-100 disabled:opacity-40"
-                >
-                  <ChevronLeft size={18} />
-                </button>
-                <span className="font-medium text-slate-700">
-                  Batch {safeBatch} of {totalBatches} (Showing {startIndex + 1}–{Math.min(startIndex + CARDS_PER_BATCH, filteredStudents.length)} of {filteredStudents.length})
-                </span>
-                <button
-                  disabled={safeBatch >= totalBatches}
-                  onClick={() => setCurrentBatch((b) => Math.min(totalBatches, b + 1))}
-                  className="p-1 rounded hover:bg-slate-100 disabled:opacity-40"
-                >
-                  <ChevronRight size={18} />
-                </button>
-              </div>
-            )}
-          </div>
-
-          {currentBatchStudents.length === 0 ? (
-            <div className="bg-white rounded-xl p-12 text-center border border-dashed border-slate-300 no-print">
-              <p className="text-slate-500 font-medium">
-                Koi student data nahi mila. Upar <b>"Import Excel File"</b> par click karke <code>sample_students.xlsx</code> upload karein.
-              </p>
-            </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6 print-grid">
-              {currentBatchStudents.map((stu) => (
-                <div
-                  key={stu.student_id}
-                  className="id-card-pair bg-white border-2 border-slate-300 rounded-xl p-4 shadow-sm flex gap-4 justify-between"
-                >
-                  {/* FRONT SIDE */}
-                  <div className="w-1/2 border-r border-dashed border-slate-300 pr-3 flex flex-col justify-between">
-                    <div>
-                      <span className="text-[10px] font-bold uppercase tracking-wider bg-indigo-100 text-indigo-800 px-2 py-0.5 rounded">
-                        Participant ID
-                      </span>
-                      <h3 className="font-bold text-sm mt-2 text-indigo-950">3-DAY TECH WORKSHOP</h3>
-                      <p className="text-[11px] text-slate-500">Vinoba Bhave University, Hazaribagh</p>
-                    </div>
-                    <div className="my-3 space-y-1">
-                      <p className="text-sm font-bold text-slate-900">{stu.name}</p>
-                      <p className="text-xs text-slate-600">
-                        Roll No: <span className="font-semibold">{stu.roll_no}</span>
-                      </p>
-                      <p className="text-xs text-slate-600">Dept: {stu.department}</p>
-                    </div>
-                    <p className="text-[10px] text-slate-400">Authorized Coordinator</p>
-                  </div>
-
-                  {/* BACK SIDE (FOOD QR PASS) */}
-                  <div className="w-1/2 pl-2 flex flex-col items-center justify-center text-center">
-                    <p className="text-xs font-bold text-emerald-700 mb-1">OFFICIAL FOOD PASS</p>
-                    <div className="p-2 bg-white border border-slate-200 rounded-lg">
-                      <QRCodeSVG value={stu.qr_token} size={96} />
-                    </div>
-                    <p className="text-[10px] font-mono text-slate-500 mt-1">{stu.qr_token}</p>
-                    <p className="text-[9px] text-slate-400 mt-0.5">Valid 3 Days • Max 3 Scans/Day</p>
-                  </div>
+            <>
+              <div className="bg-white p-5 rounded-xl shadow-sm border border-slate-200 mb-6 flex flex-wrap items-center justify-between gap-4 no-print">
+                <div>
+                  <h2 className="font-bold text-lg text-slate-800">1. Upload Google Form Excel (.xlsx / .csv)</h2>
+                  <p className="text-sm text-slate-500">
+                    Columns required: <b>Roll_No</b>, <b>Name</b>, <b>Department</b> (Supports 3,000+ students)
+                  </p>
                 </div>
-              ))}
-            </div>
+                <div className="flex flex-wrap gap-3">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".xlsx,.xls,.csv"
+                    onChange={handleExcelUpload}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current && fileInputRef.current.click()}
+                    className="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2.5 rounded-lg cursor-pointer flex items-center gap-2 text-sm font-medium shadow-sm"
+                  >
+                    <Upload size={17} />
+                    {uploading ? 'Syncing Data...' : 'Import Excel File'}
+                  </button>
+                  <button
+                    onClick={() => window.print()}
+                    className="bg-slate-800 hover:bg-slate-900 text-white px-4 py-2.5 rounded-lg flex items-center gap-2 text-sm font-medium shadow-sm"
+                  >
+                    <Printer size={17} /> Print Batch {safeBatch} ({currentBatchStudents.length} Cards)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsAdminUnlocked(false)}
+                    className="bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 px-3.5 py-2.5 rounded-lg flex items-center gap-1.5 text-sm font-medium"
+                  >
+                    <Lock size={15} /> Lock ID Cards
+                  </button>
+                </div>
+              </div>
+
+              {/* Search & Batch Pagination Controls */}
+              <div className="mb-5 flex flex-wrap items-center justify-between gap-4 no-print">
+                <div className="relative w-full max-w-md">
+                  <Search className="absolute left-3 top-2.5 text-slate-400" size={18} />
+                  <input
+                    type="text"
+                    placeholder="Search student by Name, Roll No, or Dept..."
+                    value={searchQuery}
+                    onChange={(e) => {
+                      setSearchQuery(e.target.value);
+                      setCurrentBatch(1);
+                    }}
+                    className="w-full pl-10 pr-4 py-2 bg-white border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+
+                {filteredStudents.length > 0 && (
+                  <div className="flex items-center gap-2 bg-white px-3 py-1.5 rounded-lg border border-slate-300 text-sm">
+                    <button
+                      disabled={safeBatch <= 1}
+                      onClick={() => setCurrentBatch((b) => Math.max(1, b - 1))}
+                      className="p-1 rounded hover:bg-slate-100 disabled:opacity-40"
+                    >
+                      <ChevronLeft size={18} />
+                    </button>
+                    <span className="font-medium text-slate-700">
+                      Batch {safeBatch} of {totalBatches} (Showing {startIndex + 1}–{Math.min(startIndex + CARDS_PER_BATCH, filteredStudents.length)} of {filteredStudents.length})
+                    </span>
+                    <button
+                      disabled={safeBatch >= totalBatches}
+                      onClick={() => setCurrentBatch((b) => Math.min(totalBatches, b + 1))}
+                      className="p-1 rounded hover:bg-slate-100 disabled:opacity-40"
+                    >
+                      <ChevronRight size={18} />
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {currentBatchStudents.length === 0 ? (
+                <div className="bg-white rounded-xl p-12 text-center border border-dashed border-slate-300 no-print">
+                  <p className="text-slate-500 font-medium">
+                    No student records found. Click <b>"Import Excel File"</b> above to upload <code>sample_students.xlsx</code>.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6 print-grid">
+                  {currentBatchStudents.map((stu) => (
+                    <div
+                      key={stu.student_id}
+                      className="id-card-pair bg-white border-2 border-slate-300 rounded-xl p-4 shadow-sm flex gap-4 justify-between"
+                    >
+                      {/* FRONT SIDE */}
+                      <div className="w-1/2 border-r border-dashed border-slate-300 pr-3 flex flex-col justify-between">
+                        <div>
+                          <span className="text-[10px] font-bold uppercase tracking-wider bg-indigo-100 text-indigo-800 px-2 py-0.5 rounded">
+                            Participant ID
+                          </span>
+                          <h3 className="font-bold text-sm mt-2 text-indigo-950">3-DAY TECH WORKSHOP</h3>
+                          <p className="text-[11px] text-slate-500">Vinoba Bhave University, Hazaribagh</p>
+                        </div>
+                        <div className="my-3 space-y-1">
+                          <p className="text-sm font-bold text-slate-900">{stu.name}</p>
+                          <p className="text-xs text-slate-600">
+                            Roll No: <span className="font-semibold">{stu.roll_no}</span>
+                          </p>
+                          <p className="text-xs text-slate-600">Dept: {stu.department}</p>
+                        </div>
+                        <p className="text-[10px] text-slate-400">Authorized Coordinator</p>
+                      </div>
+
+                      {/* BACK SIDE (FOOD QR PASS) */}
+                      <div className="w-1/2 pl-2 flex flex-col items-center justify-center text-center">
+                        <p className="text-xs font-bold text-emerald-700 mb-1">OFFICIAL FOOD PASS</p>
+                        <div className="p-2 bg-white border border-slate-200 rounded-lg">
+                          <QRCodeSVG value={stu.qr_token} size={96} />
+                        </div>
+                        <p className="text-[10px] font-mono text-slate-500 mt-1">{stu.qr_token}</p>
+                        <p className="text-[9px] text-slate-400 mt-0.5">Valid 3 Days • Max 3 Scans/Day</p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
           )}
         </main>
       )}
@@ -463,7 +572,7 @@ export default function App() {
                   {scanLogs.length === 0 ? (
                     <tr>
                       <td colSpan="5" className="p-6 text-center text-slate-400">
-                        Abhi tak koi meal scan nahi hua hai.
+                        No meal scans recorded yet.
                       </td>
                     </tr>
                   ) : (
